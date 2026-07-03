@@ -9,7 +9,7 @@ use App\Support\Environment;
 final class HealthService
 {
     /**
-     * @return array{status: string, service: string, timestamp: string, database?: string}
+     * @return array{status: string, service: string, timestamp: string, database?: string, database_name?: string, app_env?: string}
      */
     public static function status(?\PDO $pdo = null): array
     {
@@ -31,12 +31,13 @@ final class HealthService
             $result['database'] = 'error';
         }
 
+        $dbName = self::databaseNameFromDsn((string) ($_ENV['DB_DSN'] ?? ''));
+        if ($dbName !== null && $dbName !== '') {
+            $result['database_name'] = $dbName;
+        }
+
         if (!Environment::isProduction()) {
             $result['app_env'] = Environment::current();
-            $dbName = self::databaseNameFromDsn((string) ($_ENV['DB_DSN'] ?? ''));
-            if ($dbName !== null && $dbName !== '') {
-                $result['database_name'] = $dbName;
-            }
         }
 
         return $result;
