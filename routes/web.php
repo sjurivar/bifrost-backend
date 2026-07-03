@@ -10,6 +10,7 @@ use App\Controller\AdminTenantController;
 use App\Controller\AdminUserController;
 use App\Controller\AuthController;
 use App\Controller\HealthController;
+use App\Controller\OrganizerController;
 use App\Controller\ParticipantController;
 use App\Controller\PublicController;
 use App\Controller\TenantController;
@@ -35,6 +36,7 @@ return function (array $app): Router {
     $adminAccess = new AdminAccessController($admin);
     $adminOrganizations = new AdminOrganizationController($admin);
     $adminSeasons = new AdminSeasonController($admin);
+    $organizer = new OrganizerController($container->getOrganizerService());
 
     $router->get('/api/health', fn () => (new HealthController())());
     $router->get('/api/version', fn () => (new VersionController())());
@@ -68,6 +70,32 @@ return function (array $app): Router {
     $router->post('/api/participant/participants/{id}/claim', fn (int $id) => $participant->claimParticipant($id));
     $router->get('/api/participant/organizations', fn () => $participant->organizations());
     $router->post('/api/participant/organizations', fn () => $participant->createOrganization());
+
+    $router->get('/api/organizer/context', fn () => $organizer->context());
+    $router->get('/api/organizer/organizations', fn () => $organizer->organizations());
+    $router->post('/api/organizer/organizations', fn () => $organizer->registerOrganization());
+    $router->put('/api/organizer/profile', fn () => $organizer->updateProfile());
+    $router->get('/api/organizer/competitions', fn () => $organizer->competitions());
+    $router->post('/api/organizer/competitions', fn () => $organizer->createCompetition());
+    $router->get('/api/organizer/competitions/{id}', fn (int $id) => $organizer->showCompetition($id));
+    $router->put('/api/organizer/competitions/{id}', fn (int $id) => $organizer->updateCompetition($id));
+    $router->post('/api/organizer/competitions/{id}/generate-slots', fn (int $id) => $organizer->generateSlots($id));
+    $router->get('/api/organizer/competitions/{id}/roster', fn (int $id) => $organizer->roster($id));
+    $router->post('/api/organizer/competitions/{id}/assign', fn (int $id) => $organizer->assign($id));
+    $router->delete('/api/organizer/competitions/{id}/slots/{slot}/figures/{figure}', fn (int $id, int $slot, int $figure) => $organizer->removeRegistration($id, $slot, $figure));
+    $router->get('/api/organizer/participants', fn () => $organizer->participants());
+    $router->post('/api/organizer/participants', fn () => $organizer->createParticipant());
+    $router->get('/api/organizer/competitions/{id}/stevneadmin', fn (int $id) => $organizer->stevneAdmin($id));
+    $router->post('/api/organizer/competitions/{id}/slots/{slot}/results', fn (int $id, int $slot) => $organizer->saveResults($id, $slot));
+    $router->post('/api/organizer/competitions/{id}/approval', fn (int $id) => $organizer->approveCompetition($id));
+    $router->get('/api/organizer/competitions/{id}/participant-search', fn (int $id) => $organizer->participantSearch($id));
+    $router->get('/api/organizer/organizations/{orgId}/members', fn (int $orgId) => $organizer->members($orgId));
+    $router->post('/api/organizer/organizations/{orgId}/invitations', fn (int $orgId) => $organizer->inviteMember($orgId));
+    $router->post('/api/organizer/invitations/accept', fn () => $organizer->acceptInvitation());
+
+    $router->get('/api/admin/organization-season-approvals', fn () => $organizer->listApprovals());
+    $router->post('/api/admin/organization-season-approvals/{id}/approve', fn (int $id) => $organizer->approveApplication($id));
+    $router->post('/api/admin/organization-season-approvals/{id}/reject', fn (int $id) => $organizer->rejectApplication($id));
 
     $router->get('/api/admin/tenants', fn () => $adminTenants->index());
     $router->get('/api/admin/tenants/{id}', fn (int $id) => $adminTenants->show($id));
@@ -109,6 +137,9 @@ return function (array $app): Router {
     $router->put('/api/admin/seasons/{id}', fn (int $id) => $adminSeasons->update($id));
     $router->put('/api/admin/seasons/{id}/cup-standings', fn (int $id) => $adminSeasons->updateCupStandings($id));
     $router->post('/api/admin/seasons/{id}/rounds', fn (int $id) => $adminSeasons->storeRound($id));
+    $router->put('/api/admin/rounds/{id}', fn (int $id) => $adminSeasons->updateRound($id));
+    $router->post('/api/admin/seasons/{id}/classes', fn (int $id) => $adminSeasons->storeClass($id));
+    $router->put('/api/admin/classes/{id}', fn (int $id) => $adminSeasons->updateClass($id));
 
     return $router;
 };

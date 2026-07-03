@@ -14,6 +14,10 @@ final class CupStandings
 
     public const DEFAULT_COUNT_BEST = 6;
 
+    public const MULTI_ROUND_BEST_PLACEMENT = 'best_placement';
+
+    public const MULTI_ROUND_FIRST_PARTICIPATION = 'first_participation';
+
     /** @return array<int, float> */
     public static function defaultPlacementPoints(): array
     {
@@ -30,5 +34,14 @@ final class CupStandings
         return $mode === self::MODE_PLACEMENT_POINTS
             ? self::MODE_PLACEMENT_POINTS
             : self::MODE_TOTAL_SCORE;
+    }
+
+    public static function normalizeMultiRoundRule(string $rule): string
+    {
+        $rule = strtolower(trim($rule));
+
+        return $rule === self::MULTI_ROUND_FIRST_PARTICIPATION
+            ? self::MULTI_ROUND_FIRST_PARTICIPATION
+            : self::MULTI_ROUND_BEST_PLACEMENT;
     }
 }

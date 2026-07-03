@@ -269,24 +269,8 @@ final class ParticipantController
 
     public function createOrganization(): array
     {
-        if ($denied = Auth::check()) {
-            return $denied;
-        }
-
-        $userId = Session::getUserId();
-        if ($userId === null) {
-            return Response::json(['error' => 'Unauthorized'], 401);
-        }
-
-        $body = Request::jsonBody();
-        if (trim((string) ($_GET['host'] ?? '')) !== '' && !isset($body['host'])) {
-            $body['host'] = trim((string) $_GET['host']);
-        }
-
-        $result = $this->onboarding()->createOrganization($userId, $body);
-
-        return $result['ok']
-            ? Response::json($result['data'], 201)
-            : Response::json(['error' => $result['error']], $result['status']);
+        return Response::json([
+            'error' => 'Arrangørregistrering er flyttet til arrangørportalen. Bruk POST /api/organizer/organizations.',
+        ], 410);
     }
 }

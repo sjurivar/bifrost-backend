@@ -14,4 +14,6 @@ interface TenantRepositoryPort
 
     /** @return array<string, mixed>|null */
     public function findByHost(string $host): ?array;
+
+    public function findPrimaryHost(int $tenantId, string $purpose): ?string;
 }

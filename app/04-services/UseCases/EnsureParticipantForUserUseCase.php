@@ -30,10 +30,7 @@ final class EnsureParticipantForUserUseCase
         $last = $lastName !== null && trim($lastName) !== '' ? trim($lastName) : (string) $authUserId;
         $phoneTrim = $phone !== null && trim($phone) !== '' ? trim($phone) : null;
 
-        if ($this->participantRepo->findByNamesAndPhone($first, $last, $phoneTrim) !== null) {
-            return null;
-        }
-        if ($this->participantRepo->findByNamesAndPhone($first, $last, null) !== null) {
+        if ($phoneTrim !== null && $this->participantRepo->findByNamesAndPhone($first, $last, $phoneTrim) !== null) {
             return null;
         }
 

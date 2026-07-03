@@ -38,7 +38,8 @@ final class PdoPublicReadRepository implements PublicReadRepositoryPort
             $stmt = $this->pdo->prepare(
                 'SELECT s.id, s.name, s.year, s.is_active, s.start_date, s.end_date,
                         s.cup_standings_mode, s.cup_placement_points_json,
-                        s.cup_standings_competition_ids_json, s.cup_standings_count_best
+                        s.cup_standings_competition_ids_json, s.cup_standings_count_best,
+                        s.cup_planned_rounds, s.cup_counting_rounds, s.cup_multi_round_rule
                  FROM jaktfelt_seasons s
                  INNER JOIN tenant_legacy_bindings tlb
                     ON tlb.legacy_table = \'jaktfelt_seasons\' AND tlb.legacy_id = s.id
@@ -303,6 +304,9 @@ final class PdoPublicReadRepository implements PublicReadRepositoryPort
             'cup_standings_mode' => (string) ($row['cup_standings_mode'] ?? CupStandings::MODE_TOTAL_SCORE),
             'cup_standings_competition_ids' => $cupCompIds,
             'cup_standings_count_best' => max(0, (int) ($row['cup_standings_count_best'] ?? CupStandings::DEFAULT_COUNT_BEST)),
+            'cup_planned_rounds' => max(0, (int) ($row['cup_planned_rounds'] ?? 0)),
+            'cup_counting_rounds' => max(0, (int) ($row['cup_counting_rounds'] ?? 0)),
+            'cup_multi_round_rule' => CupStandings::normalizeMultiRoundRule((string) ($row['cup_multi_round_rule'] ?? '')),
         ];
     }
 

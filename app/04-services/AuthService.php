@@ -83,7 +83,7 @@ final class AuthService
 
      */
 
-    public function buildUserPayload(array $user): array
+    public function buildUserPayload(array $user, array $organizerContext = []): array
 
     {
 
@@ -92,6 +92,10 @@ final class AuthService
         $systemRoles = $this->userRepo->getSystemRoles($userId);
 
         $tenantAdminAccess = $this->userRepo->getTenantAdminAccess($userId);
+
+        $memberships = $organizerContext['memberships'] ?? [];
+
+        $seasonAccess = $organizerContext['season_access'] ?? [];
 
 
 
@@ -167,7 +171,49 @@ final class AuthService
 
             'can_access_admin' => $this->canAccessAdmin($systemRoles, $tenantAdminAccess),
 
+            'organization_memberships' => $memberships,
+
+            'organization_season_access' => $seasonAccess,
+
+            'can_access_organizer' => $this->canAccessOrganizer($memberships, $seasonAccess),
+
         ];
+
+    }
+
+
+
+    /**
+
+     * @param list<array<string, mixed>> $memberships
+
+     * @param list<array<string, mixed>> $seasonAccess
+
+     */
+
+    public function canAccessOrganizer(array $memberships, array $seasonAccess): bool
+
+    {
+
+        if ($memberships === []) {
+
+            return false;
+
+        }
+
+        foreach ($seasonAccess as $row) {
+
+            if (in_array((string) ($row['status'] ?? ''), ['approved', 'pending'], true)) {
+
+                return true;
+
+            }
+
+        }
+
+
+
+        return false;
 
     }
 

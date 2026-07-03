@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Support\Environment;
+
 final class HealthService
 {
     /**
@@ -29,6 +31,30 @@ final class HealthService
             $result['database'] = 'error';
         }
 
+        if (!Environment::isProduction()) {
+            $result['app_env'] = Environment::current();
+            $dbName = self::databaseNameFromDsn((string) ($_ENV['DB_DSN'] ?? ''));
+            if ($dbName !== null && $dbName !== '') {
+                $result['database_name'] = $dbName;
+            }
+        }
+
         return $result;
+    }
+
+    private static function databaseNameFromDsn(string $dsn): ?string
+    {
+        if ($dsn === '') {
+            return null;
+        }
+
+        foreach (explode(';', $dsn) as $part) {
+            $part = trim($part);
+            if (str_starts_with(strtolower($part), 'dbname=')) {
+                return trim(substr($part, 7));
+            }
+        }
+
+        return null;
     }
 }

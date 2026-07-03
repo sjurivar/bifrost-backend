@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Service;
 
+use App\Contracts\Repositories\AdminClassRepositoryPort;
 use App\Contracts\Repositories\AdminAccessRepositoryPort;
 use App\Contracts\Repositories\AdminDomainRepositoryPort;
 use App\Contracts\Repositories\AdminOrganizationRepositoryPort;
@@ -27,6 +28,7 @@ final class AdminService
         private readonly AdminAccessRepositoryPort $access,
         private readonly AdminOrganizationRepositoryPort $organizations,
         private readonly AdminSeasonRepositoryPort $seasons,
+        private readonly AdminClassRepositoryPort $classes,
     ) {
     }
 
@@ -607,8 +609,9 @@ final class AdminService
     public function listSeasons(array $user, ?int $tenantId = null): array
     {
         $tenantFilter = $this->organizationTenantFilter($user, $tenantId);
+        $seasons = $this->seasons->findAllWithStructure($tenantFilter);
 
-        return $this->seasons->findAllWithStructure($tenantFilter);
+        return $this->attachClassesToSeasons($seasons);
     }
 
     /** @param array<string, mixed> $user */
@@ -622,7 +625,9 @@ final class AdminService
             return null;
         }
 
-        return $season;
+        $withClasses = $this->attachClassesToSeasons([$season]);
+
+        return $withClasses[0] ?? null;
     }
 
     /**
@@ -643,7 +648,14 @@ final class AdminService
         }
 
         try {
-            return ['season' => $this->seasons->create($body)];
+            $season = $this->seasons->create($body);
+            $this->classes->seedDefaultsForSeason(
+                (int) ($season['id'] ?? 0),
+                (int) ($season['tenant_id'] ?? 0),
+            );
+            $withClasses = $this->attachClassesToSeasons([$season]);
+
+            return ['season' => $withClasses[0] ?? $season];
         } catch (\Throwable $e) {
             return ['errors' => ['failed' => 'Kunne ikke opprette sesong: ' . $e->getMessage()]];
         }
@@ -668,10 +680,12 @@ final class AdminService
 
         $body['tenant_id'] = (int) $existing['tenant_id'];
         $season = $this->seasons->update($id, $body);
+        if ($season === null) {
+            return ['errors' => ['not_found' => 'Sesong ikke funnet']];
+        }
+        $withClasses = $this->attachClassesToSeasons([$season]);
 
-        return $season === null
-            ? ['errors' => ['not_found' => 'Sesong ikke funnet']]
-            : ['season' => $season];
+        return ['season' => $withClasses[0] ?? $season];
     }
 
     /**
@@ -737,13 +751,32 @@ final class AdminService
             ? max(0, min(99, (int) $body['cup_standings_count_best']))
             : CupStandings::DEFAULT_COUNT_BEST;
 
-        $this->seasons->updateCupStandings($id, $mode, $map, $cupCompetitionIds, $countBest);
+        $plannedRounds = max(0, min(99, (int) ($body['cup_planned_rounds'] ?? 0)));
+        $countingRounds = max(0, min(99, (int) ($body['cup_counting_rounds'] ?? 0)));
+        $multiRoundRule = CupStandings::normalizeMultiRoundRule((string) ($body['cup_multi_round_rule'] ?? ''));
+
+        if ($plannedRounds > 0 && $countingRounds > $plannedRounds) {
+            return ['errors' => ['cup_counting_rounds' => 'Tellende runder kan ikke være flere enn antall runder i sesongen']];
+        }
+
+        $this->seasons->updateCupStandings(
+            $id,
+            $mode,
+            $map,
+            $cupCompetitionIds,
+            $countBest,
+            $plannedRounds,
+            $countingRounds,
+            $multiRoundRule,
+        );
 
         $season = $this->seasons->findById($id);
+        if ($season === null) {
+            return ['errors' => ['not_found' => 'Sesong ikke funnet']];
+        }
+        $withClasses = $this->attachClassesToSeasons([$season]);
 
-        return $season === null
-            ? ['errors' => ['not_found' => 'Sesong ikke funnet']]
-            : ['season' => $season];
+        return ['season' => $withClasses[0] ?? $season];
     }
 
     /**
@@ -768,6 +801,165 @@ final class AdminService
         } catch (\Throwable $e) {
             return ['errors' => ['failed' => 'Kunne ikke opprette runde: ' . $e->getMessage()]];
         }
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $body
+     * @return array{round?: array<string, mixed>, errors?: array<string, string>}
+     */
+    public function updateSeasonRound(array $user, int $roundId, array $body): array
+    {
+        $round = $this->seasons->findRoundById($roundId);
+        if ($round === null) {
+            return ['errors' => ['not_found' => 'Runde ikke funnet']];
+        }
+
+        if ($this->getSeason($user, (int) ($round['season_id'] ?? 0)) === null) {
+            return ['errors' => ['forbidden' => 'Ingen tilgang til denne runden']];
+        }
+
+        $errors = $this->validateRound($body);
+        if ($errors !== []) {
+            return ['errors' => $errors];
+        }
+
+        try {
+            $updated = $this->seasons->updateRound($roundId, $body);
+
+            return $updated === null
+                ? ['errors' => ['not_found' => 'Runde ikke funnet']]
+                : ['round' => $updated];
+        } catch (\Throwable $e) {
+            return ['errors' => ['failed' => 'Kunne ikke lagre runde: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $body
+     * @return array{class?: array<string, mixed>, errors?: array<string, string>}
+     */
+    public function createSeasonClass(array $user, int $seasonId, array $body): array
+    {
+        $season = $this->getSeason($user, $seasonId);
+        if ($season === null) {
+            return ['errors' => ['not_found' => 'Sesong ikke funnet']];
+        }
+
+        $errors = $this->validateClass($body);
+        if ($errors !== []) {
+            return ['errors' => $errors];
+        }
+
+        try {
+            return ['class' => $this->classes->create(
+                $seasonId,
+                (int) ($season['tenant_id'] ?? 0),
+                $body,
+            )];
+        } catch (\Throwable $e) {
+            return ['errors' => ['failed' => 'Kunne ikke opprette klasse: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $user
+     * @param array<string, mixed> $body
+     * @return array{class?: array<string, mixed>, errors?: array<string, string>}
+     */
+    public function updateSeasonClass(array $user, int $classId, array $body): array
+    {
+        $existing = $this->classes->findById($classId);
+        if ($existing === null) {
+            return ['errors' => ['not_found' => 'Klasse ikke funnet']];
+        }
+
+        if ($this->getSeason($user, (int) ($existing['season_id'] ?? 0)) === null) {
+            return ['errors' => ['forbidden' => 'Ingen tilgang til denne klassen']];
+        }
+
+        $errors = $this->validateClass($body, false);
+        if ($errors !== []) {
+            return ['errors' => $errors];
+        }
+
+        try {
+            $updated = $this->classes->update($classId, $body);
+
+            return $updated === null
+                ? ['errors' => ['not_found' => 'Klasse ikke funnet']]
+                : ['class' => $updated];
+        } catch (\Throwable $e) {
+            return ['errors' => ['failed' => 'Kunne ikke lagre klasse: ' . $e->getMessage()]];
+        }
+    }
+
+    /**
+     * @param list<array<string, mixed>> $seasons
+     * @return list<array<string, mixed>>
+     */
+    private function attachClassesToSeasons(array $seasons): array
+    {
+        if ($seasons === []) {
+            return [];
+        }
+
+        foreach ($seasons as $season) {
+            if (!is_array($season)) {
+                continue;
+            }
+            $this->classes->seedDefaultsForSeason(
+                (int) ($season['id'] ?? 0),
+                (int) ($season['tenant_id'] ?? 0),
+            );
+        }
+
+        $seasonIds = array_values(array_filter(array_map(
+            static fn (array $season): int => (int) ($season['id'] ?? 0),
+            array_filter($seasons, 'is_array'),
+        ), static fn (int $id): bool => $id > 0));
+        $grouped = $this->classes->findGroupedBySeasonIds($seasonIds);
+
+        $result = [];
+        foreach ($seasons as $season) {
+            if (!is_array($season)) {
+                continue;
+            }
+            $sid = (int) ($season['id'] ?? 0);
+            $season['classes'] = $grouped[$sid] ?? [];
+            $result[] = $season;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     * @return array<string, string>
+     */
+    private function validateClass(array $body, bool $requireCode = true): array
+    {
+        $errors = [];
+        $code = strtolower(trim((string) ($body['code'] ?? '')));
+        $name = trim((string) ($body['name'] ?? ''));
+
+        if ($requireCode && $code === '') {
+            $errors['code'] = 'Kode er påkrevd';
+        } elseif ($code !== '' && !preg_match('/^[a-z0-9_]+$/', $code)) {
+            $errors['code'] = 'Kode kan kun inneholde a-z, 0-9 og _';
+        }
+
+        if ($name === '') {
+            $errors['name'] = 'Navn er påkrevd';
+        }
+
+        $mode = strtolower(trim((string) ($body['public_list_mode'] ?? 'scoring')));
+        if ($mode !== 'scoring' && $mode !== 'roster') {
+            $errors['public_list_mode'] = 'Ugyldig listemodus';
+        }
+
+        return $errors;
     }
 
     /**

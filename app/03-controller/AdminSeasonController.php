@@ -139,4 +139,70 @@ final class AdminSeasonController
 
         return Response::json(['round' => $result['round']], 201);
     }
+
+    public function updateRound(int $id): array
+    {
+        if ($denied = $this->admin->guard()) {
+            return $denied;
+        }
+
+        $user = Auth::user();
+        if ($user === null) {
+            return Response::json(['error' => 'Unauthorized'], 401);
+        }
+
+        $result = $this->admin->updateSeasonRound($user, $id, Request::jsonBody());
+        if (isset($result['errors'])) {
+            $status = isset($result['errors']['not_found']) ? 404
+                : (isset($result['errors']['forbidden']) ? 403 : 422);
+
+            return Response::json(['errors' => $result['errors']], $status);
+        }
+
+        return Response::json(['round' => $result['round']]);
+    }
+
+    public function storeClass(int $seasonId): array
+    {
+        if ($denied = $this->admin->guard()) {
+            return $denied;
+        }
+
+        $user = Auth::user();
+        if ($user === null) {
+            return Response::json(['error' => 'Unauthorized'], 401);
+        }
+
+        $result = $this->admin->createSeasonClass($user, $seasonId, Request::jsonBody());
+        if (isset($result['errors'])) {
+            $status = isset($result['errors']['not_found']) ? 404
+                : (isset($result['errors']['forbidden']) ? 403 : 422);
+
+            return Response::json(['errors' => $result['errors']], $status);
+        }
+
+        return Response::json(['class' => $result['class']], 201);
+    }
+
+    public function updateClass(int $id): array
+    {
+        if ($denied = $this->admin->guard()) {
+            return $denied;
+        }
+
+        $user = Auth::user();
+        if ($user === null) {
+            return Response::json(['error' => 'Unauthorized'], 401);
+        }
+
+        $result = $this->admin->updateSeasonClass($user, $id, Request::jsonBody());
+        if (isset($result['errors'])) {
+            $status = isset($result['errors']['not_found']) ? 404
+                : (isset($result['errors']['forbidden']) ? 403 : 422);
+
+            return Response::json(['errors' => $result['errors']], $status);
+        }
+
+        return Response::json(['class' => $result['class']]);
+    }
 }

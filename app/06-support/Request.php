@@ -26,4 +26,16 @@ final class Request
             return [];
         }
     }
+
+    public static function query(string $key, mixed $default = null): mixed
+    {
+        return $_GET[$key] ?? $default;
+    }
+
+    public static function header(string $name, mixed $default = null): mixed
+    {
+        $serverKey = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
+
+        return $_SERVER[$serverKey] ?? $default;
+    }
 }

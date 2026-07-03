@@ -251,12 +251,32 @@ final class OnboardingService
     private function resolveParticipantForUser(int $userId, string $firstName, string $lastName, string $phone): array
     {
         $phoneOrNull = $phone !== '' ? $phone : null;
-        $candidate = $this->participants->findByNamesAndPhone($firstName, $lastName, $phoneOrNull)
-            ?? $this->participants->findByNamesAndPhone($firstName, $lastName, null);
+
+        $owned = $this->participants->listByOwnerUserId($userId);
+        if ($owned !== []) {
+            $row = $owned[0];
+
+            return [
+                'existing_participant' => $this->formatParticipantFromListRow($row),
+                'created_participant' => null,
+            ];
+        }
+
+        $candidate = $phoneOrNull !== null
+            ? $this->participants->findByNamesAndPhone($firstName, $lastName, $phoneOrNull)
+            : null;
 
         if ($candidate !== null) {
             $candidateId = (int) ($candidate['id'] ?? 0);
-            $ownerId = isset($candidate['owner_user_id']) ? (int) $candidate['owner_user_id'] : null;
+            $ownerId = (int) ($candidate['owner_user_id'] ?? 0);
+            if ($ownerId <= 0 && $candidateId > 0) {
+                $this->participants->transferOwnership($candidateId, $userId);
+                $ownerId = $userId;
+                $refreshed = $this->participants->findRowById($candidateId);
+                if ($refreshed !== null) {
+                    $candidate = $refreshed;
+                }
+            }
             $jaktfeltId = $this->participants->getJaktfeltId($candidateId);
 
             return [
@@ -270,16 +290,6 @@ final class OnboardingService
             return [
                 'existing_participant' => null,
                 'created_participant' => $this->formatParticipantFromListRow($created),
-            ];
-        }
-
-        $owned = $this->participants->listByOwnerUserId($userId);
-        if ($owned !== []) {
-            $row = $owned[0];
-
-            return [
-                'existing_participant' => $this->formatParticipantFromListRow($row),
-                'created_participant' => null,
             ];
         }
 

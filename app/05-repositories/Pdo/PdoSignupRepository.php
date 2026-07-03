@@ -85,6 +85,10 @@ final class PdoSignupRepository implements SignupRepositoryPort
 
     public function listReservedPlacesByEventId(int $eventId): array
     {
+        if (!$this->tableExists(self::FIGURES_TABLE) || !$this->tableExists(self::SLOTS_TABLE)) {
+            return [];
+        }
+
         $sql = 'SELECT s.slot_number, f.figure_number FROM ' . self::FIGURES_TABLE . ' f ' .
                'JOIN ' . self::SLOTS_TABLE . ' s ON s.id = f.slot_id ' .
                'WHERE s.competition_id = ? AND f.is_reserved = 1';

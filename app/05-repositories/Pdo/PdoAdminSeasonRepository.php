@@ -155,11 +155,23 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
         $isActive = array_key_exists('is_active', $data)
             ? !empty($data['is_active'])
             : ((int) ($existing['is_active'] ?? 0) === 1);
+        $organizerMode = null;
+        if (array_key_exists('organizer_registration_mode', $data)) {
+            $mode = (string) $data['organizer_registration_mode'];
+            $organizerMode = in_array($mode, ['auto', 'approval_required'], true) ? $mode : 'auto';
+        }
 
-        $stmt = $this->pdo->prepare(
-            'UPDATE ' . $this->seasonsTable . ' SET name = ?, year = ?, start_date = ?, end_date = ?, is_active = ? WHERE id = ?'
-        );
-        $stmt->execute([$name, $year, $startDate, $endDate, $isActive ? 1 : 0, $id]);
+        if ($organizerMode !== null && $this->columnExists($this->seasonsTable, 'organizer_registration_mode')) {
+            $stmt = $this->pdo->prepare(
+                'UPDATE ' . $this->seasonsTable . ' SET name = ?, year = ?, start_date = ?, end_date = ?, is_active = ?, organizer_registration_mode = ? WHERE id = ?'
+            );
+            $stmt->execute([$name, $year, $startDate, $endDate, $isActive ? 1 : 0, $organizerMode, $id]);
+        } else {
+            $stmt = $this->pdo->prepare(
+                'UPDATE ' . $this->seasonsTable . ' SET name = ?, year = ?, start_date = ?, end_date = ?, is_active = ? WHERE id = ?'
+            );
+            $stmt->execute([$name, $year, $startDate, $endDate, $isActive ? 1 : 0, $id]);
+        }
 
         return $this->findById($id);
     }
@@ -170,6 +182,9 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
         array $placementPointsByPlace,
         ?array $cupCompetitionIds,
         int $cupStandingsCountBest,
+        int $cupPlannedRounds = 0,
+        int $cupCountingRounds = 0,
+        string $cupMultiRoundRule = 'best_placement',
     ): void {
         $mode = CupStandings::normalizeMode($mode);
         $json = json_encode($placementPointsByPlace, JSON_UNESCAPED_UNICODE);
@@ -177,14 +192,35 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
             ? null
             : json_encode(array_values($cupCompetitionIds), JSON_UNESCAPED_UNICODE);
         $countBest = max(0, min(99, $cupStandingsCountBest));
+        $plannedRounds = max(0, min(99, $cupPlannedRounds));
+        $countingRounds = max(0, min(99, $cupCountingRounds));
+        $multiRoundRule = CupStandings::normalizeMultiRoundRule($cupMultiRoundRule);
+
+        $set = [
+            'cup_standings_mode = ?',
+            'cup_placement_points_json = ?',
+            'cup_standings_competition_ids_json = ?',
+            'cup_standings_count_best = ?',
+        ];
+        $params = [$mode, $json, $idsJson, $countBest];
+        if ($this->columnExists($this->seasonsTable, 'cup_planned_rounds')) {
+            $set[] = 'cup_planned_rounds = ?';
+            $params[] = $plannedRounds;
+        }
+        if ($this->columnExists($this->seasonsTable, 'cup_counting_rounds')) {
+            $set[] = 'cup_counting_rounds = ?';
+            $params[] = $countingRounds;
+        }
+        if ($this->columnExists($this->seasonsTable, 'cup_multi_round_rule')) {
+            $set[] = 'cup_multi_round_rule = ?';
+            $params[] = $multiRoundRule;
+        }
+        $params[] = $id;
 
         $stmt = $this->pdo->prepare(
-            'UPDATE ' . $this->seasonsTable . '
-             SET cup_standings_mode = ?, cup_placement_points_json = ?,
-                 cup_standings_competition_ids_json = ?, cup_standings_count_best = ?
-             WHERE id = ?'
+            'UPDATE ' . $this->seasonsTable . ' SET ' . implode(', ', $set) . ' WHERE id = ?'
         );
-        $stmt->execute([$mode, $json, $idsJson, $countBest, $id]);
+        $stmt->execute($params);
     }
 
     public function createRound(int $seasonId, array $data): array
@@ -221,6 +257,42 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
         return $row === false ? [] : $this->hydrateRound($row);
     }
 
+    public function findRoundById(int $id): ?array
+    {
+        if (!$this->tableExists($this->roundsTable)) {
+            return null;
+        }
+
+        $stmt = $this->pdo->prepare('SELECT * FROM ' . $this->roundsTable . ' WHERE id = ? LIMIT 1');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+
+        return $row === false ? null : $this->hydrateRound($row);
+    }
+
+    public function updateRound(int $id, array $data): ?array
+    {
+        if (!$this->tableExists($this->roundsTable)) {
+            return null;
+        }
+
+        $roundNumber = max(1, (int) ($data['round_number'] ?? 1));
+        $name = trim((string) ($data['name'] ?? ''));
+        $startDate = (string) ($data['start_date'] ?? date('Y-m-d'));
+        $endDate = (string) ($data['end_date'] ?? $startDate);
+        $resultDeadline = (string) ($data['result_deadline'] ?? $endDate);
+        $isActive = !array_key_exists('is_active', $data) || !empty($data['is_active']);
+
+        $stmt = $this->pdo->prepare(
+            'UPDATE ' . $this->roundsTable . '
+             SET round_number = ?, name = ?, start_date = ?, end_date = ?, result_deadline = ?, is_active = ?
+             WHERE id = ?'
+        );
+        $stmt->execute([$roundNumber, $name, $startDate, $endDate, $resultDeadline, $isActive ? 1 : 0, $id]);
+
+        return $this->findRoundById($id);
+    }
+
     public function listCompetitionsForSeason(int $seasonId): array
     {
         if ($this->competitionsTable === null) {
@@ -247,10 +319,7 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
     private function fetchSeasonRows(?array $tenantIds): array
     {
         if ($this->legacyJaktfelt && $this->tableExists('tenant_legacy_bindings')) {
-            $sql = 'SELECT s.id, s.name, s.year, s.is_active, s.start_date, s.end_date,
-                           s.cup_standings_mode, s.cup_placement_points_json,
-                           s.cup_standings_competition_ids_json, s.cup_standings_count_best,
-                           tlb.tenant_id
+            $sql = 'SELECT ' . $this->legacySeasonSelectSql() . ', tlb.tenant_id
                     FROM jaktfelt_seasons s
                     INNER JOIN tenant_legacy_bindings tlb
                         ON tlb.legacy_table = \'jaktfelt_seasons\' AND tlb.legacy_id = s.id';
@@ -296,10 +365,7 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
     {
         if ($this->legacyJaktfelt && $this->tableExists('tenant_legacy_bindings')) {
             $stmt = $this->pdo->prepare(
-                'SELECT s.id, s.name, s.year, s.is_active, s.start_date, s.end_date,
-                        s.cup_standings_mode, s.cup_placement_points_json,
-                        s.cup_standings_competition_ids_json, s.cup_standings_count_best,
-                        tlb.tenant_id
+                'SELECT ' . $this->legacySeasonSelectSql() . ', tlb.tenant_id
                  FROM jaktfelt_seasons s
                  LEFT JOIN tenant_legacy_bindings tlb
                     ON tlb.legacy_table = \'jaktfelt_seasons\' AND tlb.legacy_id = s.id
@@ -439,6 +505,43 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
         return (int) $stmt->fetchColumn() > 0;
     }
 
+    private function columnExists(string $table, string $column): bool
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT COUNT(*) FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?'
+        );
+        $stmt->execute([$table, $column]);
+
+        return (int) $stmt->fetchColumn() > 0;
+    }
+
+    private function legacySeasonSelectSql(string $alias = 's'): string
+    {
+        $table = 'jaktfelt_seasons';
+        $prefix = $alias !== '' ? $alias . '.' : '';
+        $columns = [
+            $prefix . 'id',
+            $prefix . 'name',
+            $prefix . 'year',
+            $prefix . 'is_active',
+            $prefix . 'start_date',
+            $prefix . 'end_date',
+            $prefix . 'cup_standings_mode',
+            $prefix . 'cup_placement_points_json',
+            $prefix . 'cup_standings_competition_ids_json',
+            $prefix . 'cup_standings_count_best',
+        ];
+
+        foreach (['cup_planned_rounds', 'cup_counting_rounds', 'cup_multi_round_rule', 'organizer_registration_mode'] as $optional) {
+            if ($this->columnExists($table, $optional)) {
+                $columns[] = $prefix . $optional;
+            }
+        }
+
+        return implode(', ', $columns);
+    }
+
     /** @param array<string, mixed> $row @return array<string, mixed> */
     private function hydrateSeason(array $row): array
     {
@@ -465,6 +568,9 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
         }
 
         $countBest = max(0, (int) ($row['cup_standings_count_best'] ?? CupStandings::DEFAULT_COUNT_BEST));
+        $plannedRounds = max(0, (int) ($row['cup_planned_rounds'] ?? 0));
+        $countingRounds = max(0, (int) ($row['cup_counting_rounds'] ?? 0));
+        $multiRoundRule = CupStandings::normalizeMultiRoundRule((string) ($row['cup_multi_round_rule'] ?? ''));
 
         return [
             'id' => (int) ($row['id'] ?? 0),
@@ -478,6 +584,10 @@ final class PdoAdminSeasonRepository implements AdminSeasonRepositoryPort
             'cup_placement_points' => $pts,
             'cup_standings_competition_ids' => $cupCompIds,
             'cup_standings_count_best' => $countBest,
+            'cup_planned_rounds' => $plannedRounds,
+            'cup_counting_rounds' => $countingRounds,
+            'cup_multi_round_rule' => $multiRoundRule,
+            'organizer_registration_mode' => (string) ($row['organizer_registration_mode'] ?? 'auto'),
         ];
     }
 

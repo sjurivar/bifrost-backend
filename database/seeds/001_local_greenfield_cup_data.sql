@@ -67,9 +67,11 @@ ON DUPLICATE KEY UPDATE name = VALUES(name);
 -- Classes
 -- ---------------------------------------------------------------------------
 
-INSERT INTO classes (tenant_id, code, name, sort_order, public_list_mode)
-SELECT t.id, c.code, c.name, c.sort_order, c.public_list_mode
+INSERT INTO classes (tenant_id, season_id, code, name, sort_order, public_list_mode)
+SELECT t.id, s.id, c.code, c.name, c.sort_order, c.public_list_mode
 FROM tenants t
+INNER JOIN cups cup ON cup.tenant_id = t.id
+INNER JOIN seasons s ON s.cup_id = cup.id AND s.year = 2026
 CROSS JOIN (
     SELECT 'apen_junior' AS code, 'Åpen junior' AS name, 1 AS sort_order, 'roster' AS public_list_mode
     UNION ALL SELECT 'apen_voksen', 'Åpen voksen', 2, 'roster'

@@ -121,6 +121,12 @@ CREATE TABLE IF NOT EXISTS seasons (
     cup_standings_competition_ids_json TEXT NULL
         COMMENT 'JSON array of competition IDs included in cup standings',
     cup_standings_count_best INT NOT NULL DEFAULT 6,
+    cup_planned_rounds INT NOT NULL DEFAULT 0
+        COMMENT 'Planned number of rounds in the season (0 = not set)',
+    cup_counting_rounds INT NOT NULL DEFAULT 0
+        COMMENT 'Number of rounds that count in standings (0 = all)',
+    cup_multi_round_rule VARCHAR(32) NOT NULL DEFAULT 'best_placement'
+        COMMENT 'best_placement or first_participation when shooter entered multiple rounds',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     KEY idx_seasons_tenant (tenant_id),
@@ -299,15 +305,19 @@ CREATE TABLE IF NOT EXISTS participant_identifiers (
 CREATE TABLE IF NOT EXISTS classes (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     tenant_id BIGINT UNSIGNED NOT NULL,
+    season_id BIGINT UNSIGNED NOT NULL,
     code VARCHAR(50) NOT NULL,
     name VARCHAR(100) NOT NULL,
     sort_order INT NOT NULL DEFAULT 0,
     public_list_mode ENUM('scoring', 'roster') NOT NULL DEFAULT 'scoring',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_classes_tenant_code (tenant_id, code),
+    UNIQUE KEY uq_classes_season_code (season_id, code),
     KEY idx_classes_tenant (tenant_id),
+    KEY idx_classes_season (season_id),
     CONSTRAINT fk_classes_tenant
-        FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+        FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
+    CONSTRAINT fk_classes_season
+        FOREIGN KEY (season_id) REFERENCES seasons(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS participant_classes (

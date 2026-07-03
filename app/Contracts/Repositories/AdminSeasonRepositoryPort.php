@@ -28,10 +28,19 @@ interface AdminSeasonRepositoryPort
         array $placementPointsByPlace,
         ?array $cupCompetitionIds,
         int $cupStandingsCountBest,
+        int $cupPlannedRounds,
+        int $cupCountingRounds,
+        string $cupMultiRoundRule,
     ): void;
 
     /** @param array<string, mixed> $data @return array<string, mixed> */
     public function createRound(int $seasonId, array $data): array;
+
+    /** @return array<string, mixed>|null */
+    public function findRoundById(int $id): ?array;
+
+    /** @param array<string, mixed> $data @return array<string, mixed>|null */
+    public function updateRound(int $id, array $data): ?array;
 
     /** @return list<array<string, mixed>> */
     public function listCompetitionsForSeason(int $seasonId): array;

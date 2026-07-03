@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Support;
 
+use App\Contracts\Repositories\AdminClassRepositoryPort;
+use App\Contracts\Repositories\OrganizerRepositoryPort;
 use App\Contracts\Repositories\AdminAccessRepositoryPort;
 use App\Contracts\Repositories\AdminDomainRepositoryPort;
 use App\Contracts\Repositories\AdminOrganizationRepositoryPort;
@@ -16,6 +18,7 @@ use App\Contracts\Repositories\PublicReadRepositoryPort;
 use App\Contracts\Repositories\SignupRepositoryPort;
 use App\Contracts\Repositories\TenantRepositoryPort;
 use App\Contracts\Repositories\UserProfileRepositoryPort;
+use App\Repositories\Pdo\PdoAdminClassRepository;
 use App\Repositories\Pdo\PdoAdminAccessRepository;
 use App\Repositories\Pdo\PdoAdminDomainRepository;
 use App\Repositories\Pdo\PdoAdminOrganizationRepository;
@@ -30,7 +33,10 @@ use App\Repositories\Pdo\PdoSignupRepository;
 use App\Repositories\Pdo\PdoTenantRepository;
 use App\Repositories\Pdo\PdoUserProfileRepository;
 use App\Repositories\Pdo\PdoUserRepository;
+use App\Repositories\Pdo\PdoOrganizerRepository;
 use App\Service\AdminService;
+use App\Service\MailService;
+use App\Service\OrganizerService;
 use App\Service\OnboardingService;
 use App\Service\ParticipantService;
 use App\Service\PublicReadService;
@@ -46,6 +52,7 @@ final class Container
     private ?AdminAccessRepositoryPort $adminAccessRepo = null;
     private ?AdminOrganizationRepositoryPort $adminOrganizationRepo = null;
     private ?AdminSeasonRepositoryPort $adminSeasonRepo = null;
+    private ?AdminClassRepositoryPort $adminClassRepo = null;
     private ?PublicReadRepositoryPort $publicReadRepo = null;
     private ?ParticipantRepositoryPort $participantRepo = null;
     private ?SignupRepositoryPort $signupRepo = null;
@@ -57,6 +64,9 @@ final class Container
     private ?AdminService $adminService = null;
     private ?PublicReadService $publicReadService = null;
     private ?ParticipantService $participantService = null;
+    private ?OrganizerRepositoryPort $organizerRepo = null;
+    private ?OrganizerService $organizerService = null;
+    private ?MailService $mailService = null;
 
     public function getPdo(): \PDO
     {
@@ -134,6 +144,15 @@ final class Container
         }
 
         return $this->adminSeasonRepo;
+    }
+
+    public function getAdminClassRepo(): AdminClassRepositoryPort
+    {
+        if ($this->adminClassRepo === null) {
+            $this->adminClassRepo = new PdoAdminClassRepository($this->getPdo());
+        }
+
+        return $this->adminClassRepo;
     }
 
     public function getPublicReadRepo(): PublicReadRepositoryPort
@@ -253,9 +272,46 @@ final class Container
                 $this->getAdminAccessRepo(),
                 $this->getAdminOrganizationRepo(),
                 $this->getAdminSeasonRepo(),
+                $this->getAdminClassRepo(),
             );
         }
 
         return $this->adminService;
+    }
+
+    public function getOrganizerRepo(): OrganizerRepositoryPort
+    {
+        if ($this->organizerRepo === null) {
+            $this->organizerRepo = new PdoOrganizerRepository($this->getPdo());
+        }
+
+        return $this->organizerRepo;
+    }
+
+    public function getMailService(): MailService
+    {
+        if ($this->mailService === null) {
+            $this->mailService = new MailService();
+        }
+
+        return $this->mailService;
+    }
+
+    public function getOrganizerService(): OrganizerService
+    {
+        if ($this->organizerService === null) {
+            $this->organizerService = new OrganizerService(
+                $this->getOrganizerRepo(),
+                $this->getAdminOrganizationRepo(),
+                $this->getTenantRepo(),
+                $this->getUserProfileRepo(),
+                new PdoUserRepository($this->getPdo()),
+                $this->getSignupRepo(),
+                $this->getLegacyOrganizerRepo(),
+                $this->getMailService(),
+            );
+        }
+
+        return $this->organizerService;
     }
 }

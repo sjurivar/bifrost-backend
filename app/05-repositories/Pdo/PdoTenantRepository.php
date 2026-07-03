@@ -54,6 +54,24 @@ final class PdoTenantRepository implements TenantRepositoryPort
         return $this->findByIdWithDomains((int) $tenantId);
     }
 
+    public function findPrimaryHost(int $tenantId, string $purpose): ?string
+    {
+        if ($tenantId <= 0 || $purpose === '') {
+            return null;
+        }
+
+        $stmt = $this->pdo->prepare(
+            'SELECT host FROM tenant_domains
+             WHERE tenant_id = ? AND purpose = ?
+             ORDER BY is_primary DESC, host ASC
+             LIMIT 1'
+        );
+        $stmt->execute([$tenantId, $purpose]);
+        $host = $stmt->fetchColumn();
+
+        return $host === false ? null : (string) $host;
+    }
+
     /**
      * @return list<array<string, mixed>>
      */

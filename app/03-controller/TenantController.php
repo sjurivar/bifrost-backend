@@ -7,6 +7,7 @@ namespace App\Controller;
 use App\Support\Container;
 use App\Support\Environment;
 use App\Support\Response;
+use App\Support\TenantUrlHelper;
 
 final class TenantController
 {
@@ -54,7 +55,10 @@ final class TenantController
                 return Response::json(['error' => 'Tenant not found for host'], 404);
             }
 
-            return Response::json(['tenant' => $tenant]);
+            return Response::json([
+                'tenant' => $tenant,
+                'urls' => TenantUrlHelper::urlsFromTenant($tenant),
+            ]);
         } catch (\Throwable $e) {
             return Response::json([
                 'error' => 'Database error',

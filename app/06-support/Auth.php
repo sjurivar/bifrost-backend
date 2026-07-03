@@ -37,7 +37,23 @@ final class Auth
             return null;
         }
 
-        return self::service()->buildUserPayload($user);
+        return self::service()->buildUserPayload($user, self::organizerContext($userId));
+    }
+
+    /** @return array{memberships: list<array<string, mixed>>, season_access: list<array<string, mixed>>} */
+    private static function organizerContext(int $userId): array
+    {
+        try {
+            $container = new Container();
+            $organizer = $container->getOrganizerRepo();
+
+            return [
+                'memberships' => $organizer->listMembershipsForUser($userId),
+                'season_access' => $organizer->listSeasonAccessForUser($userId),
+            ];
+        } catch (\Throwable) {
+            return ['memberships' => [], 'season_access' => []];
+        }
     }
 
     public static function check(): ?array
