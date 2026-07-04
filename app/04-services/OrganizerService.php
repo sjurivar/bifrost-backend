@@ -337,11 +337,13 @@ final class OrganizerService
             'registration_start' => trim((string) ($input['registration_start'] ?? '')) ?: null,
             'registration_end' => trim((string) ($input['registration_end'] ?? '')) ?: null,
             'advance_registration_enabled' => !empty($input['advance_registration_enabled']),
-            'shooters_per_slot' => (int) ($input['shooters_per_slot'] ?? 6),
-            'slot_count' => (int) ($input['slot_count'] ?? 4),
-            'minutes_between_slots' => (int) ($input['minutes_between_slots'] ?? 60),
+            'shooters_per_slot' => (int) ($input['shooters_per_slot'] ?? $input['antall_skyttere_per_lag'] ?? 6),
+            'slot_count' => (int) ($input['slot_count'] ?? $input['antall_lag'] ?? 4),
+            'minutes_between_slots' => (int) ($input['minutes_between_slots'] ?? $input['minutter_mellom_lag'] ?? 60),
             'is_published' => !empty($input['is_published']),
             'scoring_mode' => trim((string) ($input['scoring_mode'] ?? 'njff')) ?: 'njff',
+            'invitation_text' => trim((string) ($input['invitation_text'] ?? '')) ?: null,
+            'tiebreaker_figure_order' => $this->normalizeTiebreakerOrder($input['tiebreaker_figure_order'] ?? null),
         ]);
 
         return ['ok' => true, 'data' => ['competition' => $comp]];
@@ -362,7 +364,7 @@ final class OrganizerService
         if ($legacyId === null || (int) ($comp['organizer_id'] ?? 0) !== $legacyId) {
             return ['ok' => false, 'error' => 'Stevne tilhører ikke denne arrangøren', 'status' => 403];
         }
-        $payload = $input;
+        $payload = $this->normalizeCompetitionInput($input);
         if (array_key_exists('event_date', $payload) && !array_key_exists('competition_date', $payload)) {
             $payload['competition_date'] = $payload['event_date'];
         }
@@ -455,7 +457,37 @@ final class OrganizerService
         if ($participantId <= 0) {
             return ['ok' => false, 'error' => 'Ugyldig deltaker', 'status' => 422];
         }
+        if ($slotId === null || $slotId <= 0 || $figureNumber === null || $figureNumber <= 0) {
+            return ['ok' => false, 'error' => 'Ugyldig lag eller skive', 'status' => 422];
+        }
+        $slot = $this->signups->findSlotById($slotId);
+        if ($slot === null || (int) ($slot['competition_id'] ?? 0) !== $competitionId) {
+            return ['ok' => false, 'error' => 'Fant ikke valgt lag', 'status' => 404];
+        }
+        if (!empty($slot['is_roster_locked'])) {
+            return ['ok' => false, 'error' => 'Påmelding på dette laget er låst.', 'status' => 422];
+        }
+
+        $registrations = $this->signups->listRegistrationsByEventId($competitionId);
+        foreach ($registrations as $registration) {
+            if ((int) ($registration['slot_id'] ?? 0) === $slotId
+                && (int) ($registration['figure_number'] ?? 0) === $figureNumber) {
+                $occupant = (int) ($registration['participant_id'] ?? 0);
+                if ($occupant > 0 && $occupant !== $participantId) {
+                    return [
+                        'ok' => false,
+                        'error' => 'Skiven er allerede opptatt. Fjern eller flytt deltakeren som står der først.',
+                        'status' => 422,
+                    ];
+                }
+                break;
+            }
+        }
+
         try {
+            if ($this->signups->hasRegistration($competitionId, $participantId)) {
+                $this->signups->clearParticipantRegistration($competitionId, $participantId);
+            }
             $this->signups->createRegistration(
                 $competitionId,
                 $participantId,
@@ -482,11 +514,79 @@ final class OrganizerService
         if (!OrganizerAuth::canWrite($user, $organizationId, $seasonId)) {
             return ['ok' => false, 'error' => 'Ingen tilgang', 'status' => 403];
         }
+        $slot = $this->signups->findSlotByCompetitionAndNumber($competitionId, $slotNumber);
+        if ($slot !== null && !empty($slot['is_roster_locked'])) {
+            return ['ok' => false, 'error' => 'Påmelding på dette laget er låst.', 'status' => 422];
+        }
         $ok = $this->organizer->deleteSlotRegistration($competitionId, $slotNumber, $figureNumber);
 
         return $ok
             ? ['ok' => true, 'data' => ['removed' => true]]
             : ['ok' => false, 'error' => 'Kunne ikke fjerne påmelding', 'status' => 422];
+    }
+
+    /** @param array<string, mixed> $user @param array<string, mixed> $input */
+    public function reserveSlot(array $user, int $organizationId, int $competitionId, array $input): array
+    {
+        $compResult = $this->getCompetition($user, $organizationId, $competitionId);
+        if (!$compResult['ok']) {
+            return $compResult;
+        }
+        $seasonId = (int) $compResult['data']['competition']['season_id'];
+        if (!OrganizerAuth::canWrite($user, $organizationId, $seasonId)) {
+            return ['ok' => false, 'error' => 'Ingen tilgang', 'status' => 403];
+        }
+        $slotId = (int) ($input['slot_id'] ?? 0);
+        $reserve = !empty($input['reserve']);
+        if ($slotId <= 0) {
+            return ['ok' => false, 'error' => 'Ugyldig lag', 'status' => 422];
+        }
+        $slot = $this->signups->findSlotById($slotId);
+        if ($slot === null || (int) ($slot['competition_id'] ?? 0) !== $competitionId) {
+            return ['ok' => false, 'error' => 'Fant ikke valgt lag', 'status' => 404];
+        }
+        if (!empty($slot['is_roster_locked'])) {
+            return ['ok' => false, 'error' => 'Påmelding på dette laget er låst.', 'status' => 422];
+        }
+        if ($reserve && $this->signups->slotHasRegistrations($competitionId, $slotId)) {
+            return ['ok' => false, 'error' => 'Kan ikke reservere hele laget når det finnes påmeldinger', 'status' => 422];
+        }
+        $this->signups->setSlotReserved($slotId, $reserve);
+
+        return ['ok' => true, 'data' => ['reserved' => $reserve]];
+    }
+
+    /** @param array<string, mixed> $user @param array<string, mixed> $input */
+    public function reserveFigure(array $user, int $organizationId, int $competitionId, array $input): array
+    {
+        $compResult = $this->getCompetition($user, $organizationId, $competitionId);
+        if (!$compResult['ok']) {
+            return $compResult;
+        }
+        $seasonId = (int) $compResult['data']['competition']['season_id'];
+        if (!OrganizerAuth::canWrite($user, $organizationId, $seasonId)) {
+            return ['ok' => false, 'error' => 'Ingen tilgang', 'status' => 403];
+        }
+        $slotId = (int) ($input['slot_id'] ?? 0);
+        $figureNumber = (int) ($input['figure_number'] ?? 0);
+        $reserve = !empty($input['reserve']);
+        if ($slotId <= 0 || $figureNumber <= 0) {
+            return ['ok' => false, 'error' => 'Ugyldig lag/skive', 'status' => 422];
+        }
+        $slot = $this->signups->findSlotById($slotId);
+        if ($slot === null || (int) ($slot['competition_id'] ?? 0) !== $competitionId) {
+            return ['ok' => false, 'error' => 'Fant ikke valgt lag', 'status' => 404];
+        }
+        if (!empty($slot['is_reserved'])) {
+            return ['ok' => false, 'error' => 'Hele laget er reservert', 'status' => 422];
+        }
+        try {
+            $this->signups->setFigureReserved($slotId, $figureNumber, $reserve);
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => $e->getMessage(), 'status' => 422];
+        }
+
+        return ['ok' => true, 'data' => ['reserved' => $reserve]];
     }
 
     /** @param array<string, mixed> $user */
@@ -543,12 +643,33 @@ final class OrganizerService
         }
         $comp = $this->organizer->findCompetitionById($competitionId);
         $results = $this->organizer->listCompetitionResults($competitionId);
+        $registrations = is_array($roster['data']['registrations'] ?? null) ? $roster['data']['registrations'] : [];
+        $participantIds = [];
+        foreach ($registrations as $reg) {
+            if (!is_array($reg)) {
+                continue;
+            }
+            $pid = (int) ($reg['participant_id'] ?? 0);
+            if ($pid > 0) {
+                $participantIds[] = $pid;
+            }
+        }
+        foreach ($results as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $pid = (int) ($row['participant_id'] ?? 0);
+            if ($pid > 0) {
+                $participantIds[] = $pid;
+            }
+        }
 
         return [
             'ok' => true,
             'data' => array_merge($roster['data'], [
                 'competition' => $comp,
                 'results' => $results,
+                'participant_classes' => $this->organizer->mapParticipantClassLabels($participantIds),
             ]),
         ];
     }
@@ -560,9 +681,17 @@ final class OrganizerService
         if (!$compResult['ok']) {
             return $compResult;
         }
-        $seasonId = (int) $compResult['data']['competition']['season_id'];
+        $competition = is_array($compResult['data']['competition'] ?? null) ? $compResult['data']['competition'] : [];
+        if ($this->competitionStevneAdminApproved($competition)) {
+            return ['ok' => false, 'error' => 'Stevnet er godkjent. Opphev godkjenning for å endre resultater.', 'status' => 422];
+        }
+        $seasonId = (int) ($competition['season_id'] ?? 0);
         if (!OrganizerAuth::canWrite($user, $organizationId, $seasonId)) {
             return ['ok' => false, 'error' => 'Ingen tilgang', 'status' => 403];
+        }
+        $slot = $this->signups->findSlotByCompetitionAndNumber($competitionId, $slotNumber);
+        if ($slot !== null && !empty($slot['is_locked'])) {
+            return ['ok' => false, 'error' => 'Resultater på lag ' . $slotNumber . ' er låst.', 'status' => 422];
         }
         $participantId = (int) ($input['participant_id'] ?? 0);
         $scores = is_array($input['scores'] ?? null) ? $input['scores'] : [];
@@ -572,6 +701,65 @@ final class OrganizerService
         $this->organizer->saveCompetitionResult($competitionId, $participantId, $scores);
 
         return ['ok' => true, 'data' => ['saved' => true]];
+    }
+
+    /** @param array<string, mixed> $user @param array<string, mixed> $input */
+    public function setSlotLocks(array $user, int $organizationId, int $competitionId, int $slotNumber, array $input): array
+    {
+        $compResult = $this->getCompetition($user, $organizationId, $competitionId);
+        if (!$compResult['ok']) {
+            return $compResult;
+        }
+        $competition = is_array($compResult['data']['competition'] ?? null) ? $compResult['data']['competition'] : [];
+        if ($this->competitionStevneAdminApproved($competition)) {
+            return ['ok' => false, 'error' => 'Stevnet er godkjent. Opphev godkjenning for å endre lås.', 'status' => 422];
+        }
+        $seasonId = (int) ($competition['season_id'] ?? 0);
+        if (!OrganizerAuth::canWrite($user, $organizationId, $seasonId)) {
+            return ['ok' => false, 'error' => 'Ingen tilgang', 'status' => 403];
+        }
+        if ($slotNumber < 1) {
+            return ['ok' => false, 'error' => 'Ugyldig lagnummer', 'status' => 422];
+        }
+
+        $lockRoster = isset($input['lock_roster']);
+        $unlockRoster = !empty($input['unlock_roster']);
+        $lockResults = isset($input['lock_results']);
+        $unlockResults = !empty($input['unlock_results']);
+        if (!$lockRoster && !$unlockRoster && !$lockResults && !$unlockResults) {
+            return ['ok' => false, 'error' => 'Ingen låsehandling angitt', 'status' => 422];
+        }
+
+        $slot = $this->signups->findSlotByCompetitionAndNumber($competitionId, $slotNumber);
+        if ($slot === null) {
+            return ['ok' => false, 'error' => 'Fant ikke lag for låsing', 'status' => 404];
+        }
+        $slotId = (int) ($slot['id'] ?? 0);
+        if ($slotId < 1) {
+            return ['ok' => false, 'error' => 'Fant ikke lag for låsing', 'status' => 404];
+        }
+
+        if ($lockRoster || $unlockRoster) {
+            $this->signups->setSlotRosterLocked($slotId, $lockRoster);
+            $message = $lockRoster
+                ? ('Påmelding på lag ' . $slotNumber . ' er låst.')
+                : ('Påmelding på lag ' . $slotNumber . ' er låst opp.');
+        } else {
+            $this->signups->setSlotLocked($slotId, $lockResults);
+            $message = $lockResults
+                ? ('Resultater på lag ' . $slotNumber . ' er låst.')
+                : ('Resultater på lag ' . $slotNumber . ' er låst opp.');
+        }
+
+        return ['ok' => true, 'data' => ['message' => $message]];
+    }
+
+    /** @param array<string, mixed> $competition */
+    private function competitionStevneAdminApproved(array $competition): bool
+    {
+        $raw = $competition['stevneadmin_approved'] ?? 0;
+
+        return (int) $raw === 1 || $raw === true;
     }
 
     /** @param array<string, mixed> $user */
@@ -772,5 +960,53 @@ final class OrganizerService
     private function tenantUrls(): TenantUrlHelper
     {
         return new TenantUrlHelper($this->tenants);
+    }
+
+    /** @param array<string, mixed> $input @return array<string, mixed> */
+    private function normalizeCompetitionInput(array $input): array
+    {
+        $payload = $input;
+        if (array_key_exists('antall_skyttere_per_lag', $payload) && !array_key_exists('shooters_per_slot', $payload)) {
+            $payload['shooters_per_slot'] = (int) $payload['antall_skyttere_per_lag'];
+        }
+        if (array_key_exists('antall_lag', $payload) && !array_key_exists('slot_count', $payload)) {
+            $payload['slot_count'] = (int) $payload['antall_lag'];
+        }
+        if (array_key_exists('minutter_mellom_lag', $payload) && !array_key_exists('minutes_between_slots', $payload)) {
+            $payload['minutes_between_slots'] = (int) $payload['minutter_mellom_lag'];
+        }
+        if (array_key_exists('tiebreaker_figure_order', $payload)) {
+            $payload['tiebreaker_figure_order'] = $this->normalizeTiebreakerOrder($payload['tiebreaker_figure_order']);
+        }
+
+        return $payload;
+    }
+
+    /** @return list<int>|null */
+    private function normalizeTiebreakerOrder(mixed $raw): ?array
+    {
+        if ($raw === null || $raw === '' || $raw === '[]') {
+            return null;
+        }
+        if (is_string($raw)) {
+            try {
+                $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                return null;
+            }
+            $raw = $decoded;
+        }
+        if (!is_array($raw) || $raw === []) {
+            return null;
+        }
+        $order = [];
+        foreach ($raw as $value) {
+            $figure = (int) $value;
+            if ($figure >= 1 && $figure <= 6) {
+                $order[] = $figure;
+            }
+        }
+
+        return $order === [] ? null : $order;
     }
 }

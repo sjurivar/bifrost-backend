@@ -72,6 +72,12 @@ interface OrganizerRepositoryPort
     /** @return list<array<string, mixed>> */
     public function listCompetitionResults(int $competitionId): array;
 
+    /**
+     * @param list<int> $participantIds
+     * @return array<int, array{class_id: int, class_name: string}>
+     */
+    public function mapParticipantClassLabels(array $participantIds): array;
+
     public function saveCompetitionResult(int $competitionId, int $participantId, array $scores): void;
 
     public function setCompetitionApproved(int $competitionId, bool $approved, int $userId): void;

@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace App\Repositories\Pdo;
 
 use App\Contracts\Repositories\PublicReadRepositoryPort;
+use App\Support\CompetitionRanking;
 use App\Support\CupStandings;
 use App\Support\ScoreBreakdown;
+use App\Support\TiebreakerLexicographic;
 
 final class PdoPublicReadRepository implements PublicReadRepositoryPort
 {
@@ -130,9 +132,18 @@ final class PdoPublicReadRepository implements PublicReadRepositoryPort
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute([$competitionId]);
 
+        $competition = $this->findCompetitionRankingMeta($competitionId);
         $rows = [];
         foreach ($stmt->fetchAll() as $row) {
-            $totals = ScoreBreakdown::totals($row['score_breakdown'] ?? null);
+            $breakdownRaw = $row['score_breakdown'] ?? null;
+            $decoded = is_string($breakdownRaw) && $breakdownRaw !== ''
+                ? json_decode($breakdownRaw, true)
+                : (is_array($breakdownRaw) ? $breakdownRaw : null);
+            $totals = ScoreBreakdown::totals($breakdownRaw);
+            $tiebreaker = null;
+            if (is_array($decoded) && array_key_exists('tiebreaker_poeng', $decoded)) {
+                $tiebreaker = TiebreakerLexicographic::normalizePayload($decoded['tiebreaker_poeng']);
+            }
             $rows[] = [
                 'participant_id' => (int) ($row['participant_id'] ?? 0),
                 'class_id' => isset($row['class_id']) ? (int) $row['class_id'] : 0,
@@ -148,11 +159,39 @@ final class PdoPublicReadRepository implements PublicReadRepositoryPort
                 'score' => $totals['score'],
                 'total_hits' => $totals['hits'],
                 'total_inner_hits' => $totals['inner_hits'],
+                'score_breakdown' => is_array($decoded) ? $decoded : null,
+                'tiebreaker_poeng' => $tiebreaker,
                 'place' => null,
             ];
         }
 
-        return $this->assignPlacesPerClass($rows);
+        return $this->assignPlacesPerClass($rows, $competition);
+    }
+
+    /** @return array<string, mixed> */
+    private function findCompetitionRankingMeta(int $competitionId): array
+    {
+        if ($this->competitionsTable === null) {
+            return ['scoring_mode' => 'njff', 'tiebreaker_figure_order' => []];
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT scoring_mode, tiebreaker_figure_order FROM ' . $this->competitionsTable . ' WHERE id = ? LIMIT 1'
+        );
+        $stmt->execute([$competitionId]);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            return ['scoring_mode' => 'njff', 'tiebreaker_figure_order' => []];
+        }
+        $order = $row['tiebreaker_figure_order'] ?? null;
+        if (is_string($order) && $order !== '') {
+            $decoded = json_decode($order, true);
+            $order = is_array($decoded) ? $decoded : [];
+        }
+
+        return [
+            'scoring_mode' => (string) ($row['scoring_mode'] ?? 'njff'),
+            'tiebreaker_figure_order' => is_array($order) ? $order : [],
+        ];
     }
 
     public function listSeasonCompetitions(int $seasonId): array
@@ -244,9 +283,10 @@ final class PdoPublicReadRepository implements PublicReadRepositoryPort
 
     /**
      * @param list<array<string, mixed>> $rows
+     * @param array<string, mixed> $competition
      * @return list<array<string, mixed>>
      */
-    private function assignPlacesPerClass(array $rows): array
+    private function assignPlacesPerClass(array $rows, array $competition): array
     {
         /** @var array<int, list<int>> $indicesByClass */
         $indicesByClass = [];
@@ -256,28 +296,26 @@ final class PdoPublicReadRepository implements PublicReadRepositoryPort
         }
 
         foreach ($indicesByClass as $indices) {
-            usort($indices, function (int $ia, int $ib) use ($rows): int {
-                $a = $rows[$ia];
-                $b = $rows[$ib];
-                if (($a['public_list_mode'] ?? 'scoring') === 'roster' || ($b['public_list_mode'] ?? 'scoring') === 'roster') {
-                    return strcmp((string) ($a['last_name'] ?? ''), (string) ($b['last_name'] ?? ''));
-                }
-                $sa = $a['score'] ?? null;
-                $sb = $b['score'] ?? null;
-                if ($sa !== null && $sb !== null && (float) $sa !== (float) $sb) {
-                    return (float) $sb <=> (float) $sa;
-                }
-
-                return strcmp((string) ($a['last_name'] ?? ''), (string) ($b['last_name'] ?? ''));
-            });
-
-            $place = 0;
-            foreach ($indices as $i) {
-                if (($rows[$i]['public_list_mode'] ?? 'scoring') === 'roster') {
-                    $rows[$i]['place'] = null;
+            $rankInputs = [];
+            foreach ($indices as $idx) {
+                if (($rows[$idx]['public_list_mode'] ?? 'scoring') === 'roster') {
+                    $rows[$idx]['place'] = null;
                     continue;
                 }
-                $rows[$i]['place'] = ++$place;
+                $rankInputs[] = $rows[$idx];
+            }
+            if ($rankInputs === []) {
+                continue;
+            }
+            foreach (CompetitionRanking::rank($competition, $rankInputs) as $item) {
+                $pid = (int) ($item['participant_id'] ?? 0);
+                $place = (int) ($item['place'] ?? 0);
+                foreach ($indices as $idx) {
+                    if ((int) ($rows[$idx]['participant_id'] ?? 0) === $pid) {
+                        $rows[$idx]['place'] = $place;
+                        break;
+                    }
+                }
             }
         }
 

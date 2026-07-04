@@ -22,6 +22,13 @@ interface SignupRepositoryPort
     /** @return array<string, mixed>|null */
     public function findSlotById(int $slotId): ?array;
 
+    /** @return array<string, mixed>|null */
+    public function findSlotByCompetitionAndNumber(int $competitionId, int $slotNumber): ?array;
+
+    public function setSlotRosterLocked(int $slotId, bool $locked): void;
+
+    public function setSlotLocked(int $slotId, bool $locked): void;
+
     public function createRegistration(
         int $eventId,
         int $participantId,
@@ -32,6 +39,14 @@ interface SignupRepositoryPort
     ): void;
 
     public function cancelRegistration(int $eventId, int $participantId): void;
+
+    public function clearParticipantRegistration(int $eventId, int $participantId): void;
+
+    public function setSlotReserved(int $slotId, bool $reserved): void;
+
+    public function setFigureReserved(int $slotId, int $figureNumber, bool $reserved): void;
+
+    public function slotHasRegistrations(int $competitionId, int $slotId): bool;
 
     /** @return list<array<string, mixed>> */
     public function listSignupsForUserInTenant(int $userId, int $tenantId): array;

@@ -417,14 +417,12 @@ final class PdoOrganizerRepository implements OrganizerRepositoryPort
         if ($this->competitionsTable === null) {
             throw new \RuntimeException('Competitions table not available');
         }
-        $stmt = $this->pdo->prepare(
-            'INSERT INTO ' . $this->competitionsTable . ' (
-                season_id, round_id, organizer_id, name, description, location, competition_date,
-                registration_start, registration_end, advance_registration_enabled,
-                antall_skyttere_per_lag, antall_lag, minutter_mellom_lag, is_published, scoring_mode
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        );
-        $stmt->execute([
+        $columns = [
+            'season_id', 'round_id', 'organizer_id', 'name', 'description', 'location', 'competition_date',
+            'registration_start', 'registration_end', 'advance_registration_enabled',
+            'antall_skyttere_per_lag', 'antall_lag', 'minutter_mellom_lag', 'is_published', 'scoring_mode',
+        ];
+        $values = [
             (int) $data['season_id'],
             $data['round_id'] ?? null,
             (int) $data['organizer_id'],
@@ -440,7 +438,21 @@ final class PdoOrganizerRepository implements OrganizerRepositoryPort
             (int) ($data['minutes_between_slots'] ?? 60),
             !empty($data['is_published']) ? 1 : 0,
             $data['scoring_mode'] ?? 'njff',
-        ]);
+        ];
+        if ($this->columnExists($this->competitionsTable, 'invitation_text')) {
+            $columns[] = 'invitation_text';
+            $values[] = $data['invitation_text'] ?? null;
+        }
+        if ($this->columnExists($this->competitionsTable, 'tiebreaker_figure_order')) {
+            $columns[] = 'tiebreaker_figure_order';
+            $order = $data['tiebreaker_figure_order'] ?? null;
+            $values[] = is_array($order) ? json_encode(array_values($order), JSON_THROW_ON_ERROR) : null;
+        }
+        $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO ' . $this->competitionsTable . ' (' . implode(', ', $columns) . ') VALUES (' . $placeholders . ')'
+        );
+        $stmt->execute($values);
         $id = (int) $this->pdo->lastInsertId();
 
         return $this->findCompetitionById($id) ?? [];
@@ -479,6 +491,15 @@ final class PdoOrganizerRepository implements OrganizerRepositoryPort
         if (array_key_exists('advance_registration_enabled', $data)) {
             $fields[] = 'advance_registration_enabled = ?';
             $params[] = !empty($data['advance_registration_enabled']) ? 1 : 0;
+        }
+        if (array_key_exists('invitation_text', $data) && $this->columnExists($this->competitionsTable, 'invitation_text')) {
+            $fields[] = 'invitation_text = ?';
+            $params[] = $data['invitation_text'] !== '' ? $data['invitation_text'] : null;
+        }
+        if (array_key_exists('tiebreaker_figure_order', $data) && $this->columnExists($this->competitionsTable, 'tiebreaker_figure_order')) {
+            $fields[] = 'tiebreaker_figure_order = ?';
+            $order = $data['tiebreaker_figure_order'];
+            $params[] = is_array($order) ? json_encode(array_values($order), JSON_THROW_ON_ERROR) : null;
         }
         if ($fields === []) {
             return $this->findCompetitionById($id);
@@ -566,13 +587,14 @@ final class PdoOrganizerRepository implements OrganizerRepositoryPort
         }
         $like = '%' . str_replace(['%', '_'], ['\\%', '\\_'], trim($query)) . '%';
         $stmt = $this->pdo->prepare(
-            'SELECT p.id, p.first_name, p.last_name, p.phone, pi.identifier AS jaktfelt_id
+            'SELECT p.id, p.first_name, p.last_name, p.phone, pi.value AS jaktfelt_id
              FROM jaktfelt_participants p
-             LEFT JOIN jaktfelt_participant_identifiers pi ON pi.participant_id = p.id AND pi.type = \'jaktfelt_id\'
-             WHERE CONCAT(p.first_name, \' \', p.last_name) LIKE ? OR p.phone LIKE ? OR pi.identifier LIKE ?
+             LEFT JOIN jaktfelt_participant_identifiers pi ON pi.participant_id = p.id AND pi.identifier_type = \'jaktfelt_id\'
+             WHERE p.first_name LIKE ? OR p.last_name LIKE ? OR CONCAT(p.first_name, \' \', p.last_name) LIKE ?
+                OR p.phone LIKE ? OR pi.value LIKE ?
              ORDER BY p.last_name, p.first_name LIMIT ' . max(1, min(50, $limit))
         );
-        $stmt->execute([$like, $like, $like]);
+        $stmt->execute([$like, $like, $like, $like, $like]);
 
         return $stmt->fetchAll() ?: [];
     }
@@ -584,9 +606,9 @@ final class PdoOrganizerRepository implements OrganizerRepositoryPort
         }
         $stmt = $this->pdo->prepare(
             'SELECT p.id, p.first_name, p.last_name, p.phone, p.date_of_birth, p.source,
-                    pi.identifier AS jaktfelt_id
+                    pi.value AS jaktfelt_id
              FROM jaktfelt_participants p
-             LEFT JOIN jaktfelt_participant_identifiers pi ON pi.participant_id = p.id AND pi.type = \'jaktfelt_id\'
+             LEFT JOIN jaktfelt_participant_identifiers pi ON pi.participant_id = p.id AND pi.identifier_type = \'jaktfelt_id\'
              WHERE p.owner_organization_id = ?
              ORDER BY p.last_name, p.first_name'
         );
@@ -661,6 +683,50 @@ final class PdoOrganizerRepository implements OrganizerRepositoryPort
         return $stmt->fetchAll() ?: [];
     }
 
+    public function mapParticipantClassLabels(array $participantIds): array
+    {
+        $participantIds = array_values(array_unique(array_filter(array_map(
+            static fn (mixed $id): int => (int) $id,
+            $participantIds
+        ), static fn (int $id): bool => $id > 0)));
+
+        if ($participantIds === []
+            || !$this->tableExists('jaktfelt_participant_classes')
+            || !$this->tableExists('jaktfelt_classes')) {
+            return [];
+        }
+
+        $today = date('Y-m-d');
+        $placeholders = implode(',', array_fill(0, count($participantIds), '?'));
+        $stmt = $this->pdo->prepare(
+            'SELECT pc.participant_id, pc.class_id, c.name AS class_name '
+            . 'FROM jaktfelt_participant_classes pc '
+            . 'INNER JOIN jaktfelt_classes c ON c.id = pc.class_id '
+            . 'WHERE pc.participant_id IN (' . $placeholders . ') '
+            . 'AND pc.from_date <= ? AND (pc.to_date IS NULL OR pc.to_date >= ?) '
+            . 'ORDER BY pc.participant_id ASC, pc.from_date DESC'
+        );
+        $stmt->execute([...$participantIds, $today, $today]);
+
+        $out = [];
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $pid = (int) ($row['participant_id'] ?? 0);
+            if ($pid < 1 || isset($out[$pid])) {
+                continue;
+            }
+            $classId = (int) ($row['class_id'] ?? 0);
+            if ($classId < 1) {
+                continue;
+            }
+            $out[$pid] = [
+                'class_id' => $classId,
+                'class_name' => trim((string) ($row['class_name'] ?? '')),
+            ];
+        }
+
+        return $out;
+    }
+
     public function saveCompetitionResult(int $competitionId, int $participantId, array $scores): void
     {
         if (!$this->tableExists('jaktfelt_competition_results')) {
@@ -668,52 +734,36 @@ final class PdoOrganizerRepository implements OrganizerRepositoryPort
         }
 
         $table = 'jaktfelt_competition_results';
-        if ($this->columnExists($table, 'figure_scores_json') && $this->columnExists($table, 'total_score')) {
-            $total = array_sum(array_map('intval', $scores));
-            $existing = $this->pdo->prepare(
-                'SELECT id FROM ' . $table . ' WHERE competition_id = ? AND participant_id = ? LIMIT 1'
-            );
-            $existing->execute([$competitionId, $participantId]);
-            $row = $existing->fetch();
-            $json = json_encode($scores, JSON_THROW_ON_ERROR);
-            if ($row !== false) {
-                $upd = $this->pdo->prepare(
-                    'UPDATE ' . $table . ' SET figure_scores_json = ?, total_score = ? WHERE id = ?'
-                );
-                $upd->execute([$json, $total, (int) $row['id']]);
-
-                return;
-            }
-            $ins = $this->pdo->prepare(
-                'INSERT INTO ' . $table . ' (competition_id, participant_id, figure_scores_json, total_score)
-                 VALUES (?, ?, ?, ?)'
-            );
-            $ins->execute([$competitionId, $participantId, $json, $total]);
-
-            return;
+        $holds = is_array($scores['holds_normalized'] ?? null) ? $scores['holds_normalized'] : [];
+        $envelope = ['holds_normalized' => $holds];
+        if (array_key_exists('tiebreaker_poeng', $scores) && $scores['tiebreaker_poeng'] !== null) {
+            $envelope['tiebreaker_poeng'] = $scores['tiebreaker_poeng'];
         }
+        $json = json_encode($envelope, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        $slotId = (int) ($scores['slot_id'] ?? 0);
+        $figureNumber = (int) ($scores['figure_number'] ?? 0);
 
-        if (!$this->columnExists($table, 'score_breakdown')) {
-            return;
-        }
-
-        $json = json_encode($scores, JSON_THROW_ON_ERROR);
         $existing = $this->pdo->prepare(
             'SELECT id FROM ' . $table . ' WHERE competition_id = ? AND participant_id = ? LIMIT 1'
         );
         $existing->execute([$competitionId, $participantId]);
         $row = $existing->fetch();
         if ($row !== false) {
-            $upd = $this->pdo->prepare(
-                'UPDATE ' . $table . ' SET score_breakdown = ? WHERE id = ?'
-            );
-            $upd->execute([$json, (int) $row['id']]);
+            if ($this->columnExists($table, 'slot_id') && $this->columnExists($table, 'figure_number')) {
+                $upd = $this->pdo->prepare(
+                    'UPDATE ' . $table . ' SET score_breakdown = ?, slot_id = ?, figure_number = ? WHERE id = ?'
+                );
+                $upd->execute([$json, $slotId > 0 ? $slotId : null, $figureNumber > 0 ? $figureNumber : null, (int) $row['id']]);
+            } else {
+                $upd = $this->pdo->prepare(
+                    'UPDATE ' . $table . ' SET score_breakdown = ? WHERE id = ?'
+                );
+                $upd->execute([$json, (int) $row['id']]);
+            }
 
             return;
         }
 
-        $slotId = (int) ($scores['slot_id'] ?? 0);
-        $figureNumber = (int) ($scores['figure_number'] ?? 0);
         if ($slotId <= 0 || $figureNumber <= 0) {
             return;
         }

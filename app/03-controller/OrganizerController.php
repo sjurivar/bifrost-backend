@@ -157,6 +157,28 @@ final class OrganizerController
         return $this->json($this->organizer->removeRegistration(Auth::user() ?? [], $orgId, $id, $slot, $figure));
     }
 
+    public function reserveSlot(int $id): array
+    {
+        if ($denied = $this->requireUser()) {
+            return $denied;
+        }
+        $body = Request::jsonBody();
+        $orgId = (int) ($body['organization_id'] ?? 0);
+
+        return $this->json($this->organizer->reserveSlot(Auth::user() ?? [], $orgId, $id, $body));
+    }
+
+    public function reserveFigure(int $id): array
+    {
+        if ($denied = $this->requireUser()) {
+            return $denied;
+        }
+        $body = Request::jsonBody();
+        $orgId = (int) ($body['organization_id'] ?? 0);
+
+        return $this->json($this->organizer->reserveFigure(Auth::user() ?? [], $orgId, $id, $body));
+    }
+
     public function participants(): array
     {
         if ($denied = $this->requireUser()) {
@@ -197,6 +219,17 @@ final class OrganizerController
         $orgId = (int) ($body['organization_id'] ?? 0);
 
         return $this->json($this->organizer->saveResults(Auth::user() ?? [], $orgId, $id, $slot, $body));
+    }
+
+    public function setSlotLocks(int $id, int $slot): array
+    {
+        if ($denied = $this->requireUser()) {
+            return $denied;
+        }
+        $body = Request::jsonBody();
+        $orgId = (int) ($body['organization_id'] ?? 0);
+
+        return $this->json($this->organizer->setSlotLocks(Auth::user() ?? [], $orgId, $id, $slot, $body));
     }
 
     public function approveCompetition(int $id): array

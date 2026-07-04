@@ -83,10 +83,13 @@ return function (array $app): Router {
     $router->get('/api/organizer/competitions/{id}/roster', fn (int $id) => $organizer->roster($id));
     $router->post('/api/organizer/competitions/{id}/assign', fn (int $id) => $organizer->assign($id));
     $router->delete('/api/organizer/competitions/{id}/slots/{slot}/figures/{figure}', fn (int $id, int $slot, int $figure) => $organizer->removeRegistration($id, $slot, $figure));
+    $router->post('/api/organizer/competitions/{id}/reserve-slot', fn (int $id) => $organizer->reserveSlot($id));
+    $router->post('/api/organizer/competitions/{id}/reserve-figure', fn (int $id) => $organizer->reserveFigure($id));
     $router->get('/api/organizer/participants', fn () => $organizer->participants());
     $router->post('/api/organizer/participants', fn () => $organizer->createParticipant());
     $router->get('/api/organizer/competitions/{id}/stevneadmin', fn (int $id) => $organizer->stevneAdmin($id));
     $router->post('/api/organizer/competitions/{id}/slots/{slot}/results', fn (int $id, int $slot) => $organizer->saveResults($id, $slot));
+    $router->post('/api/organizer/competitions/{id}/slots/{slot}/lock', fn (int $id, int $slot) => $organizer->setSlotLocks($id, $slot));
     $router->post('/api/organizer/competitions/{id}/approval', fn (int $id) => $organizer->approveCompetition($id));
     $router->get('/api/organizer/competitions/{id}/participant-search', fn (int $id) => $organizer->participantSearch($id));
     $router->get('/api/organizer/organizations/{orgId}/members', fn (int $orgId) => $organizer->members($orgId));

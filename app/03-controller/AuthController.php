@@ -76,8 +76,11 @@ final class AuthController
             return Response::json(['error' => $result['error']], $result['status']);
         }
 
-        $user = $result['user'];
-        Session::setUserId((int) $user['id']);
+        Session::setUserId((int) $result['user']['id']);
+        $user = Auth::user();
+        if ($user === null) {
+            return Response::json(['error' => 'Invalid email or password'], 401);
+        }
 
         return Response::json([
             'success' => true,

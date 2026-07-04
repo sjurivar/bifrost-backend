@@ -127,9 +127,13 @@ final class PdoSignupRepository implements SignupRepositoryPort
 
     public function findSlotById(int $slotId): ?array
     {
+        if (!$this->tableExists(self::SLOTS_TABLE)) {
+            return null;
+        }
         $stmt = $this->pdo->prepare(
             'SELECT id, competition_id, slot_number, TIME_FORMAT(start_time, \'%H:%i\') as start_time, ' .
-            'COALESCE(is_reserved, 0) as is_reserved FROM ' . self::SLOTS_TABLE . ' WHERE id = ?'
+            'COALESCE(is_reserved, 0) as is_reserved, COALESCE(is_roster_locked, 0) as is_roster_locked, ' .
+            'COALESCE(is_locked, 0) as is_locked FROM ' . self::SLOTS_TABLE . ' WHERE id = ?'
         );
         $stmt->execute([$slotId]);
         $row = $stmt->fetch(\PDO::FETCH_ASSOC);
@@ -137,13 +141,49 @@ final class PdoSignupRepository implements SignupRepositoryPort
             return null;
         }
 
-        return [
-            'id' => (int) ($row['id'] ?? 0),
-            'competition_id' => (int) ($row['competition_id'] ?? 0),
-            'slot_number' => (int) ($row['slot_number'] ?? 0),
-            'start_time' => $row['start_time'] ?? null,
-            'is_reserved' => (int) ($row['is_reserved'] ?? 0) === 1,
-        ];
+        return $this->mapSlotRow($row);
+    }
+
+    public function findSlotByCompetitionAndNumber(int $competitionId, int $slotNumber): ?array
+    {
+        if (!$this->tableExists(self::SLOTS_TABLE) || $competitionId < 1 || $slotNumber < 1) {
+            return null;
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT id, competition_id, slot_number, TIME_FORMAT(start_time, \'%H:%i\') as start_time, ' .
+            'COALESCE(is_reserved, 0) as is_reserved, COALESCE(is_roster_locked, 0) as is_roster_locked, ' .
+            'COALESCE(is_locked, 0) as is_locked FROM ' . self::SLOTS_TABLE
+            . ' WHERE competition_id = ? AND slot_number = ? LIMIT 1'
+        );
+        $stmt->execute([$competitionId, $slotNumber]);
+        $row = $stmt->fetch(\PDO::FETCH_ASSOC);
+        if ($row === false) {
+            return null;
+        }
+
+        return $this->mapSlotRow($row);
+    }
+
+    public function setSlotRosterLocked(int $slotId, bool $locked): void
+    {
+        if (!$this->tableExists(self::SLOTS_TABLE) || $slotId < 1) {
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            'UPDATE ' . self::SLOTS_TABLE . ' SET is_roster_locked = ? WHERE id = ?'
+        );
+        $stmt->execute([$locked ? 1 : 0, $slotId]);
+    }
+
+    public function setSlotLocked(int $slotId, bool $locked): void
+    {
+        if (!$this->tableExists(self::SLOTS_TABLE) || $slotId < 1) {
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            'UPDATE ' . self::SLOTS_TABLE . ' SET is_locked = ? WHERE id = ?'
+        );
+        $stmt->execute([$locked ? 1 : 0, $slotId]);
     }
 
     public function createRegistration(
@@ -161,9 +201,8 @@ final class PdoSignupRepository implements SignupRepositoryPort
         $existingStmt->execute([$slotId, $figNo]);
         $existing = $existingStmt->fetch(\PDO::FETCH_ASSOC);
         if ($existing !== false) {
-            $isReserved = (int) ($existing['is_reserved'] ?? 0) === 1;
             $hasParticipant = isset($existing['participant_id']) && (int) $existing['participant_id'] > 0;
-            if ($isReserved && !$hasParticipant) {
+            if (!$hasParticipant) {
                 $upd = $this->pdo->prepare(
                     'UPDATE ' . self::FIGURES_TABLE . ' SET participant_id = ?, is_reserved = 0, registered_via = ?, registered_by_user_id = ? WHERE id = ?'
                 );
@@ -188,6 +227,96 @@ final class PdoSignupRepository implements SignupRepositoryPort
             'WHERE s.competition_id = ? AND f.participant_id = ? AND f.is_reserved = 0'
         );
         $stmt->execute([$eventId, $participantId]);
+    }
+
+    public function clearParticipantRegistration(int $eventId, int $participantId): void
+    {
+        if (!$this->tableExists(self::FIGURES_TABLE)) {
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            'UPDATE ' . self::FIGURES_TABLE . ' f ' .
+            'JOIN ' . self::SLOTS_TABLE . ' s ON s.id = f.slot_id ' .
+            'SET f.participant_id = NULL, f.registered_via = NULL, f.registered_by_user_id = NULL ' .
+            'WHERE s.competition_id = ? AND f.participant_id = ? AND f.is_reserved = 0'
+        );
+        $stmt->execute([$eventId, $participantId]);
+    }
+
+    public function setSlotReserved(int $slotId, bool $reserved): void
+    {
+        if (!$this->tableExists(self::SLOTS_TABLE)) {
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            'UPDATE ' . self::SLOTS_TABLE . ' SET is_reserved = ? WHERE id = ?'
+        );
+        $stmt->execute([$reserved ? 1 : 0, $slotId]);
+    }
+
+    public function setFigureReserved(int $slotId, int $figureNumber, bool $reserved): void
+    {
+        if (!$this->tableExists(self::FIGURES_TABLE)) {
+            return;
+        }
+        $existingStmt = $this->pdo->prepare(
+            'SELECT id, participant_id, is_reserved FROM ' . self::FIGURES_TABLE
+            . ' WHERE slot_id = ? AND figure_number = ? LIMIT 1'
+        );
+        $existingStmt->execute([$slotId, $figureNumber]);
+        $existing = $existingStmt->fetch(\PDO::FETCH_ASSOC);
+
+        if (!$reserved) {
+            if ($existing === false) {
+                return;
+            }
+            $participantId = (int) ($existing['participant_id'] ?? 0);
+            if ($participantId > 0) {
+                throw new \RuntimeException('Skiven er opptatt av påmeldt deltaker');
+            }
+            $del = $this->pdo->prepare('DELETE FROM ' . self::FIGURES_TABLE . ' WHERE id = ?');
+            $del->execute([(int) $existing['id']]);
+
+            return;
+        }
+
+        if ($existing !== false) {
+            $participantId = (int) ($existing['participant_id'] ?? 0);
+            if ($participantId > 0) {
+                throw new \RuntimeException('Skiven er opptatt av påmeldt deltaker');
+            }
+            if ((int) ($existing['is_reserved'] ?? 0) === 1) {
+                return;
+            }
+            $upd = $this->pdo->prepare(
+                'UPDATE ' . self::FIGURES_TABLE . ' SET is_reserved = 1 WHERE id = ?'
+            );
+            $upd->execute([(int) $existing['id']]);
+
+            return;
+        }
+
+        $ins = $this->pdo->prepare(
+            'INSERT INTO ' . self::FIGURES_TABLE
+            . ' (slot_id, figure_number, participant_id, is_reserved, registered_via, registered_by_user_id)'
+            . ' VALUES (?, ?, NULL, 1, NULL, NULL)'
+        );
+        $ins->execute([$slotId, $figureNumber]);
+    }
+
+    public function slotHasRegistrations(int $competitionId, int $slotId): bool
+    {
+        if (!$this->tableExists(self::FIGURES_TABLE)) {
+            return false;
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT 1 FROM ' . self::FIGURES_TABLE . ' f '
+            . 'JOIN ' . self::SLOTS_TABLE . ' s ON s.id = f.slot_id '
+            . 'WHERE s.competition_id = ? AND f.slot_id = ? AND f.participant_id IS NOT NULL AND f.is_reserved = 0 LIMIT 1'
+        );
+        $stmt->execute([$competitionId, $slotId]);
+
+        return $stmt->fetch() !== false;
     }
 
     public function listSignupsForUserInTenant(int $userId, int $tenantId): array
@@ -255,6 +384,20 @@ final class PdoSignupRepository implements SignupRepositoryPort
         }
 
         return null;
+    }
+
+    /** @param array<string, mixed> $row @return array<string, mixed> */
+    private function mapSlotRow(array $row): array
+    {
+        return [
+            'id' => (int) ($row['id'] ?? 0),
+            'competition_id' => (int) ($row['competition_id'] ?? 0),
+            'slot_number' => (int) ($row['slot_number'] ?? 0),
+            'start_time' => $row['start_time'] ?? null,
+            'is_reserved' => (int) ($row['is_reserved'] ?? 0) === 1,
+            'is_roster_locked' => (int) ($row['is_roster_locked'] ?? 0) === 1,
+            'is_locked' => (int) ($row['is_locked'] ?? 0) === 1,
+        ];
     }
 
     private function tableExists(string $table): bool

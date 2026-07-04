@@ -72,7 +72,7 @@ class Router
                     for ($i = 0; $i < count($paramNames); $i++) {
                         $raw = $m[$i + 1] ?? '';
                         $paramNames[$i] = $paramNames[$i] ?? '';
-                        if (str_ends_with(strtolower($paramNames[$i]), 'id') || $paramNames[$i] === 'id') {
+                        if ($raw !== '' && ctype_digit($raw)) {
                             $params[$paramNames[$i]] = (int) $raw;
                         } else {
                             $params[$paramNames[$i]] = $raw;
